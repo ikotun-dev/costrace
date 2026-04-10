@@ -1,6 +1,6 @@
 {
   "name": "costrace",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "LLM cost and latency tracking for OpenAI, Anthropic, and Google Gemini",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

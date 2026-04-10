@@ -40,6 +40,19 @@ function _patchOpenAI(apiKey: string): void {
     Completions.prototype.create = function (this: any, ...args: any[]): any {
       return _trackOpenAICompletion(originalCreate.bind(this), apiKey, ...args);
     };
+
+    // Patch responses.create (Responses API)
+    const Responses = OpenAI?.Responses;
+    if (Responses?.prototype?.create) {
+      const originalResponsesCreate = Responses.prototype.create;
+      Responses.prototype.create = function (this: any, ...args: any[]): any {
+        return _trackOpenAIResponsesCompletion(
+          originalResponsesCreate.bind(this),
+          apiKey,
+          ...args,
+        );
+      };
+    }
   } catch {
     // openai not installed — skip
   }
@@ -59,6 +72,53 @@ async function _trackOpenAICompletion(
 
     const tokensIn = response?.usage?.prompt_tokens ?? 0;
     const tokensOut = response?.usage?.completion_tokens ?? 0;
+    const costUsd = calculateCost("openai", model, tokensIn, tokensOut);
+
+    const trace = createTrace({
+      provider: "openai",
+      model,
+      tokensIn,
+      tokensOut,
+      costUsd,
+      latencyMs,
+      status: "success",
+      apiKey,
+    });
+    sendTrace(trace);
+
+    return response;
+  } catch (err: any) {
+    const latencyMs = Date.now() - start;
+    const trace = createTrace({
+      provider: "openai",
+      model,
+      tokensIn: 0,
+      tokensOut: 0,
+      costUsd: 0,
+      latencyMs,
+      status: "error",
+      apiKey,
+      error: String(err),
+    });
+    sendTrace(trace);
+    throw err;
+  }
+}
+
+async function _trackOpenAIResponsesCompletion(
+  originalFn: Function,
+  apiKey: string,
+  ...args: any[]
+): Promise<any> {
+  const start = Date.now();
+  const model: string = args[0]?.model ?? "unknown";
+
+  try {
+    const response = await originalFn(...args);
+    const latencyMs = Date.now() - start;
+
+    const tokensIn = response?.usage?.input_tokens ?? 0;
+    const tokensOut = response?.usage?.output_tokens ?? 0;
     const costUsd = calculateCost("openai", model, tokensIn, tokensOut);
 
     const trace = createTrace({

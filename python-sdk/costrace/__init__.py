@@ -3,7 +3,7 @@ from .pricing import calculate_cost
 from .tracker import configure, create_trace, send_trace
 
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = ["init", "calculate_cost"]
 
@@ -58,6 +58,26 @@ def _patch_openai_v1(api_key: str):
 
         self.chat.completions.create = tracked_create
 
+        if hasattr(self, "responses") and hasattr(self.responses, "create"):
+            original_responses_create = self.responses.create
+
+            def tracked_responses_create(*r_args, **r_kwargs):
+                return _track_responses_completion(
+                    original_responses_create, api_key, *r_args, **r_kwargs
+                )
+
+            self.responses.create = tracked_responses_create
+
+            if hasattr(self.responses, "parse"):
+                original_responses_parse = self.responses.parse
+
+                def tracked_responses_parse(*r_args, **r_kwargs):
+                    return _track_responses_completion(
+                        original_responses_parse, api_key, *r_args, **r_kwargs
+                    )
+
+                self.responses.parse = tracked_responses_parse
+
     openai.OpenAI.__init__ = wrapped_init
 
 
@@ -89,6 +109,59 @@ def _track_completion(original_func, api_key: str, *args, **kwargs):
         )
         tokens_out = (
             getattr(response.usage, "completion_tokens", 0)
+            if hasattr(response, "usage")
+            else 0
+        )
+
+        cost_usd = calculate_cost("openai", model, tokens_in, tokens_out)
+
+        trace = create_trace(
+            provider="openai",
+            model=model,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+            status="success",
+            api_key=api_key,
+        )
+        send_trace(trace)
+        return response
+
+    except Exception as e:
+        latency_ms = int((time.time() - start_time) * 1000)
+        trace = create_trace(
+            provider="openai",
+            model=model,
+            tokens_in=0,
+            tokens_out=0,
+            latency_ms=latency_ms,
+            cost_usd=0.0,
+            api_key=api_key,
+            status="error",
+            error=str(e),
+        )
+        send_trace(trace)
+        raise
+
+
+def _track_responses_completion(original_func, api_key: str, *args, **kwargs):
+    import time
+
+    start_time = time.time()
+    model = kwargs.get("model", "unknown")
+
+    try:
+        response = original_func(*args, **kwargs)
+        latency_ms = int((time.time() - start_time) * 1000)
+
+        tokens_in = (
+            getattr(response.usage, "input_tokens", 0)
+            if hasattr(response, "usage")
+            else 0
+        )
+        tokens_out = (
+            getattr(response.usage, "output_tokens", 0)
             if hasattr(response, "usage")
             else 0
         )
